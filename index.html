@@ -72,6 +72,9 @@ h1 .dim { color: var(--muted); }
 .link { color: var(--text-2); border-bottom: 1px solid var(--g2); padding-bottom: 2px; transition: color 150ms var(--ease), border-color 150ms var(--ease); }
 .link:hover { color: var(--text); border-color: var(--text-2); }
 .hero-meta { display: flex; flex-wrap: wrap; gap: 8px 24px; }
+/* Hero eye: decorative canvas behind the text; never catches clicks or focus */
+.hero .wrap { position: relative; isolation: isolate; }
+.eye { position: absolute; z-index: -1; top: -88px; right: 20px; width: 80px; height: 80px; pointer-events: none; }
 
 /* Contact */
 .contact { display: grid; gap: 48px; align-items: start; }
@@ -179,6 +182,7 @@ footer { border-top: 1px solid var(--line); padding: 64px 0 40px; }
   .nav-links a:not(.btn) { display: inline; }
   .nav-links { gap: 32px; }
   .hero { padding: 136px 0 144px; }
+  .eye { top: -124px; right: 40px; width: 112px; height: 112px; }
   .section { padding: 120px 0; }
   .head { grid-template-columns: 1fr 2fr; align-items: end; }
   .head .mono { align-self: start; padding-top: 12px; }
@@ -189,6 +193,9 @@ footer { border-top: 1px solid var(--line); padding: 64px 0 40px; }
   .steps li { grid-template-columns: 1fr; padding-top: 24px; }
   .foot { grid-template-columns: 2fr 1fr 1fr; }
   .contact { grid-template-columns: 1fr 1fr; gap: 80px; }
+}
+@media (min-width: 1100px) {
+  .eye { top: auto; bottom: 0; width: clamp(320px, 30vw, 420px); height: clamp(320px, 30vw, 420px); }
 }
 </style>
 <script>
@@ -226,6 +233,7 @@ try { if (localStorage.getItem('lang') === 'en') document.documentElement.lang =
 <main id="top">
   <section class="hero">
     <div class="wrap">
+      <canvas class="eye" id="eye" aria-hidden="true"></canvas>
       <p class="mono eyebrow reveal"><span class="t-nl">Webdesignstudio · Vlaanderen</span><span class="t-en" lang="en">Web design studio · Flanders</span></p>
       <h1 class="reveal"><span class="t-nl">De website van uw zaak, gemaakt in Vlaanderen. <span class="dim">Online binnen twee weken.</span></span><span class="t-en" lang="en">Your shop's website, built in Flanders. <span class="dim">Live in two weeks.</span></span></h1>
       <p class="lead reveal"><span class="t-nl">Mobielvriendelijke websites voor bakkerijen, cafés en barbershops in Vlaanderen. Ik bouw ze met de hand in gewone HTML en CSS, zodat ze snel laden op elke telefoon.</span><span class="t-en" lang="en">Mobile-first websites for bakeries, cafés and barbershops in Flanders. I build them by hand in plain HTML and CSS, so they load fast on any phone.</span></p>
@@ -474,6 +482,97 @@ sw.addEventListener('click', () => {
   setFormLang(next);
   try { localStorage.setItem('lang', next === 'en' ? 'en' : 'nl'); } catch (e) {}
 });
+
+// Hero eye: a dot-matrix eyeball on canvas that follows the pointer and blinks every 3-6 s. Decorative only.
+(() => {
+  const cv = document.getElementById('eye'), ctx = cv && cv.getContext('2d');
+  if (!ctx) return;
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const IRIS = '#e8b04a', WHITE = 'rgba(245,245,245,.6)', SHINE = '#f5f5f5';
+  const BLINK = 180, MAX_OFF = 0.32;           // blink length in ms; how far the pupil may travel, in eye units
+  let size = 0, n = 0, cell = 0, dpr = 1;
+  let px = 0, py = 0, tx = 0, ty = 0;          // pupil offset now and target, eye units (-1..1)
+  let blinkAt = 0, glitchUntil = 0, rows = new Map(), dirty = true, running = false;
+
+  function resize() {
+    dpr = Math.min(devicePixelRatio || 1, 2);
+    size = cv.clientWidth;
+    cv.width = cv.height = Math.round(size * dpr);
+    n = Math.max(16, Math.min(56, Math.round(size / 7)));  // ~7px cells, capped so a big eye stays near 3,000 dots
+    cell = size / n;
+    dirty = true;
+  }
+
+  function draw(now) {
+    let open = 1;
+    if (blinkAt) {
+      const t = (now - blinkAt) / BLINK;
+      if (t >= 1) blinkAt = 0; else open = Math.abs(Math.cos(Math.PI * t)); // 1 -> 0 -> 1
+    }
+    const glitch = now < glitchUntil;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, size, size);
+    let last = '';
+    for (let j = 0; j < n; j++) {
+      const y = (j + .5) / n * 2 - 1, shift = glitch ? rows.get(j) || 0 : 0;
+      for (let i = 0; i < n; i++) {
+        const x = (i + .5) / n * 2 - 1;
+        const lid = 0.62 * (1 - x * x) * open;   // almond outline, squashed by the blink
+        if (Math.abs(y) >= lid) continue;
+        const shade = Math.sqrt(Math.max(0, 1 - x * x - y * y)) * Math.min(1, (lid - Math.abs(y)) / 0.15 + 0.35); // sphere, darker under the lids
+        const dx = x - px, dy = y - py, d = Math.hypot(dx, dy);
+        if (d < 0.13) continue;                  // pupil: empty, reads as a hole
+        let col, b;
+        if (Math.hypot(dx + 0.1, dy + 0.1) < 0.06) { col = SHINE; b = 1; }               // catch-light
+        else if (d < 0.36) { col = IRIS; b = shade * (0.75 + 0.25 * Math.sin(Math.atan2(dy, dx) * 9)); } // iris fibres
+        else { col = WHITE; b = shade * shade; }
+        const s = cell * (0.2 + 0.6 * b);        // brighter = bigger dot
+        if (col !== last) ctx.fillStyle = last = col;
+        ctx.fillRect((i + shift) * cell + (cell - s) / 2, j * cell + (cell - s) / 2, s, s);
+      }
+    }
+    dirty = !!blinkAt || glitch;                 // keep drawing until the blink or glitch has finished
+  }
+
+  function frame(now) {
+    if (!running) return;
+    px += (tx - px) * 0.12; py += (ty - py) * 0.12;
+    if (dirty || Math.abs(tx - px) + Math.abs(ty - py) > 0.002) draw(now);
+    requestAnimationFrame(frame);
+  }
+
+  new ResizeObserver(() => { resize(); if (still) draw(0); }).observe(cv);
+  if (still) return;                             // reduced motion: one static frame, no tracking or blinking
+
+  const look = e => {
+    const b = cv.getBoundingClientRect();
+    const dx = e.clientX - (b.left + b.width / 2), dy = e.clientY - (b.top + b.height / 2);
+    const a = Math.atan2(dy, dx), reach = Math.min(Math.hypot(dx, dy) / 400, 1) * MAX_OFF;
+    tx = Math.cos(a) * reach; ty = Math.sin(a) * reach * 0.6;   // flatter vertically so the iris stays between the lids
+  };
+  addEventListener('pointermove', look, { passive: true });
+  addEventListener('pointerdown', look, { passive: true });
+
+  (function blink() {
+    setTimeout(() => {
+      if (running) {
+        blinkAt = performance.now(); dirty = true;
+        if (Math.random() < 0.3) {               // now and then, slip a few rows sideways
+          rows = new Map(Array.from({ length: 3 }, () => [Math.floor(Math.random() * n), Math.random() < .5 ? -2 : 2]));
+          glitchUntil = blinkAt + BLINK + 120;
+        }
+      }
+      blink();
+    }, 3000 + Math.random() * 3000);
+  })();
+
+  // Only animate while the hero is on screen
+  new IntersectionObserver(([e]) => {
+    const was = running;
+    running = e.isIntersecting;
+    if (running && !was) { dirty = true; requestAnimationFrame(frame); }
+  }).observe(cv);
+})();
 
 // Send via fetch so the visitor stays on the page; without JS the form still posts to Formspree normally
 const form = document.getElementById('contact-form'), err = document.getElementById('form-error');
